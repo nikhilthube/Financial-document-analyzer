@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ledger
+      POSTGRES_DB: ledger
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a PostgreSQL password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U ledger -d ledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--appendonly","yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.docops
+    environment:
+      DATABASE_URL: postgresql+psycopg://ledger:${POSTGRES_PASSWORD}@postgres:5432/ledger
+      CELERY_BROKER_URL: redis://redis:6379/0
+      DOC_API_TOKEN: ${DOC_API_TOKEN:?Set an operator token}
+      DOC_REVIEW_TOKENS: "${DOC_REVIEW_TOKENS:?Set reviewer tokens}"
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.docops
+      args:
+        INSTALL_OCR: ${DOC_INSTALL_OCR:-0}
+    command: ["celery","-A","docops.celery_app:celery","worker","--loglevel=INFO","--concurrency=1"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://ledger:${POSTGRES_PASSWORD}@postgres:5432/ledger
+      CELERY_BROKER_URL: redis://redis:6379/0
+      DOC_OCR: ${DOC_OCR:-off}
+      DOC_OCR_DET_DIR: ${DOC_OCR_DET_DIR:-}
+      DOC_OCR_REC_DIR: ${DOC_OCR_REC_DIR:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+    depends_on:
+      api: {condition: service_healthy}
+    volumes:
+      - ocrcache:/home/ledger
+volumes:
+  pgdata:
+  redisdata:
+  ocrcache:

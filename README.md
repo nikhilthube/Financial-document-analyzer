@@ -2,6 +2,10 @@
 
 LedgerLens is a Streamlit workspace for reviewing financial documents and tracing results back to their source. It runs locally without an API key. Gemini Q&A is optional, explicitly opt-in, and separated from calculations.
 
+## Document Operations API and workspace
+
+[LedgerLens DocOps](docs/DOCOPS.md) adds queued invoice and contract intake, PaddleOCR and opt-in multimodal extraction, confidence scores, duplicate detection, a verification queue, purchase-order reconciliation, and verified CSV/JSON exports. The FastAPI service, Celery worker, PostgreSQL and Redis run separately from the Streamlit app.
+
 ## What's inside
 
 | Area | Capabilities |

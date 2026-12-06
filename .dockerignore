@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+.venv
+__pycache__
+**/__pycache__
+*.sqlite
+demo-output
+docops-demo
+.streamlit/secrets.toml

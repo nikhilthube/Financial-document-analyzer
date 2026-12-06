@@ -6,3 +6,7 @@ __pycache__/
 .pytest_cache/
 
 demo-output/
+
+.env.docops
+*.sqlite
+docops-demo/
