@@ -28,6 +28,27 @@ Select **Sample statement** first. Gross margin should be **39.11%** and current
 
 For your own document, choose **Upload document**. Supported inputs: PDF, PNG, and JPEG, capped at 12 MB; PDFs are capped at 40 pages and images at 24 megapixels. Image-only pages can be previewed locally, but the app does not run OCR locally. Text extracted from complex or multi-period tables may require manual review.
 
+## Invoice reconciliation queue
+
+Choose **Reconcile invoices → Sample batch**. You should see **1 matched** invoice and **4 requiring review**: a wrong total, an unknown PO, and two copies of a duplicate invoice. Select a flagged document to see why it was routed, open **Source explorer** for the original page and exact lines, mark it reviewed, and export the queue to CSV. Marking reviewed is not approval and does not clear the exception.
+
+To exercise the real upload path with fictional data, run this from the repo root:
+
+    python -m examples.generate_invoice_demo
+
+The generator creates a PO register and five text-based PDFs in a fresh **demo-output** folder. Choose **Upload invoices**, add the CSV and the PDFs, and select **Reconcile batch**. To rerun the generator without replacing files, give it a new folder with **--output**.
+
+### Input format and matching rules
+
+The UTF-8 PO register needs exactly these headers and one row per PO:
+
+    po_number,vendor,currency,total
+    PO-100,Northstar Components,INR,15000.00
+
+For reliable extraction, use explicit invoice labels such as **Invoice number:**, **Purchase order:**, **Supplier:**, **Currency:**, and **Invoice total:**. A clean match requires a unique invoice reference for its vendor within the batch, one invoice per PO within the batch, and matching vendor, currency, and exact total. The queue also flags missing or conflicting fields. It detects duplicates within the uploaded batch only and does not perform OCR, line-item or goods-receipt matching, cumulative matching, currency conversion, or payment approval. Scans, unsupported layouts, partial invoices, and credits need manual review.
+
+Upload up to 12 PDFs or images, 32 MB combined, plus a PO CSV of up to 512 kB. Invoices and review marks stay in the current Streamlit session until cleared or the session ends. The reconciliation workspace does not call Gemini or write to an accounting system.
+
 ### Calculations
 
 LedgerLens recognizes explicit single-value lines such as **Revenue: USD 2,480,000**. It calculates gross, operating, and net margins, current ratio, debt to equity, and invoice amount due minus subtotal and tax. It skips ambiguous duplicate values, mixed currency labels, nonpositive denominators, and inputs from different pages. Same-page figures can still be from different periods or scales: verify the quoted inputs before relying on results. A nonzero invoice difference calls for review; it does not, by itself, establish an error.

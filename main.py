@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from analysis_core import (csv_export, demo_document, extract_facts, financial_checks,
                            json_export, load_document, preview, search)
 from model import ask_gemini
+from reconciliation_ui import render_reconciliation
 
 load_dotenv()
 st.set_page_config(page_title="LedgerLens | Financial Document Analyzer", page_icon="◈", layout="wide")
@@ -30,6 +31,11 @@ button[data-baseweb="tab"] {font-weight: 650;}
   <p>Turn financial documents into traceable figures, reproducible checks, and review-ready exports.</p>
 </div>
 """, unsafe_allow_html=True)
+
+workspace = st.radio("Workspace", ["Analyze documents", "Reconcile invoices"], horizontal=True, key="workspace")
+if workspace == "Reconcile invoices":
+    render_reconciliation()
+    st.stop()
 
 with st.sidebar:
     st.header("Document workspace")
