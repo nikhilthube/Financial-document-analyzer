@@ -1,259 +1,168 @@
-# Financial Document Analyzer
-#from langchain.llms import OpenAI
-
-from dotenv import load_dotenv
-
-load_dotenv()  # take environment variables from .env.
+"""LedgerLens: a page-grounded financial document workspace."""
+import hashlib
+import os
 
 import streamlit as st
-import os
-import pathlib
-import textwrap
-from PIL import Image
-import fitz  # PyMuPDF for PDF processing
+from dotenv import load_dotenv
 
-from google import genai
-from google.genai import errors, types
+from analysis_core import (csv_export, demo_document, extract_facts, financial_checks,
+                           json_export, load_document, preview, search)
+from model import ask_gemini
 
-# Check if API key is available
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
-if not GOOGLE_API_KEY:
-    st.error("❌ GOOGLE_API_KEY or GEMINI_API_KEY not found. Please set your API key in environment variables.")
-    st.stop()
+load_dotenv()
+st.set_page_config(page_title="LedgerLens | Financial Document Analyzer", page_icon="◈", layout="wide")
+st.markdown("""
+<style>
+.block-container {max-width: 1300px; padding-top: 2.5rem;}
+.hero {padding: 2.45rem 2.3rem; border-radius: 20px; color: #f8fafc;
+       background: radial-gradient(ellipse at 85% 15%, #1d655e 0%, transparent 52%),
+       linear-gradient(118deg, #0f2139 5%, #14283d 72%); margin-bottom: 1.35rem;}
+.hero .eyebrow {color: #91e3cd; font-size: .72rem; letter-spacing: .19rem; font-weight: 750;}
+.hero h1 {font-size: clamp(2.2rem, 6vw, 4rem); letter-spacing: -.08rem; color: #fff; margin: .21rem 0;}
+.hero p {max-width: 47rem; color: #d6e3ed; margin: 0; font-size: 1.02rem;}
+[data-testid="stMetric"] {border: 1px solid #8190a64d; border-radius: 14px; padding: .8rem 1rem;}
+[data-testid="stTabs"] {margin-top: .9rem;}
+button[data-baseweb="tab"] {font-weight: 650;}
+</style>
+<div class="hero">
+  <div class="eyebrow">◈ &nbsp; FINANCIAL INTELLIGENCE WORKSPACE</div>
+  <h1>LedgerLens</h1>
+  <p>Turn financial documents into traceable figures, reproducible checks, and review-ready exports.</p>
+</div>
+""", unsafe_allow_html=True)
 
-client = genai.Client(api_key=GOOGLE_API_KEY)
-
-MODEL_CANDIDATES = [
-    os.getenv("GEMINI_MODEL"),
-    "gemini-3.5-flash",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-]
-
-## Function to load Gemini model and get responses
-
-def get_gemini_response(input,image_parts,prompt):
-    # The API expects a list where the prompt and images are sequential items
-    request_content = [prompt] + image_parts + [input]
-
-    last_error = None
-    for model_name in MODEL_CANDIDATES:
-        if not model_name:
-            continue
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=request_content,
-            )
-            return response.text
-        except errors.APIError as exc:
-            last_error = exc
-            if getattr(exc, "code", None) == 404:
-                continue
-            raise
-        except Exception as exc:
-            last_error = exc
-
-    raise last_error
-    
-
-def input_image_setup(uploaded_file):
-    """
-    Processes the uploaded file (image or PDF) and prepares it for the model.
-    """
-    if uploaded_file is None:
-        raise FileNotFoundError("No file was uploaded. Please upload an image or PDF.")
-
-    # Get file extension and bytes
-    file_bytes = uploaded_file.getvalue()
-    mime_type = uploaded_file.type
-    
-    image_parts = []
-
-    if mime_type.startswith("image/"):
-        # Handle standard image formats
-        image_parts.append(types.Part.from_bytes(data=file_bytes, mime_type=mime_type))
-        
-    elif mime_type == "application/pdf":
-        # Handle PDF files by converting each page to an image
-        pdf_document = fitz.open(stream=file_bytes, filetype="pdf")
-        for page_num in range(len(pdf_document)):
-            page = pdf_document.load_page(page_num)
-            # Render page to a PNG image in memory
-            pix = page.get_pixmap()
-            img_bytes = pix.tobytes("png")
-            image_parts.append(types.Part.from_bytes(data=img_bytes, mime_type="image/png"))
-            
-    else:
-        raise ValueError(f"Unsupported file type: {mime_type}")
-        
-    return image_parts
-
-
-##initialize our streamlit app
-
-st.set_page_config(page_title="Financial Document Analyzer", layout="wide")
-
-st.header("🔍 Financial Document Analyzer powered by Gemini")
-st.markdown("---")
-
-# Sidebar for document type selection
 with st.sidebar:
-    st.header("📋 Document Type")
-    doc_type = st.selectbox(
-        "Select the type of document you're analyzing:",
-        ["Auto-detect", "Invoice/Receipt", "Financial Statement", "Annual Report", "Other Financial Document"]
-    )
-    
-    st.markdown("---")
-    st.markdown("**💡 Tips for better analysis:**")
-    st.markdown("- Ensure the document is clearly visible")
-    st.markdown("- For financial statements, include key sections")
-    st.markdown("- Ask specific questions for calculations")
-    st.markdown("- PDFs will analyze all pages automatically")
-
-# Main content area
-col1, col2 = st.columns([1, 1])
-
-with col1:
-    st.subheader("Upload Document")
-    uploaded_file = st.file_uploader(
-        "Choose a financial document...", 
-        type=["jpg", "jpeg", "png", "pdf"],
-        help="Supported formats: JPG, JPEG, PNG, PDF"
-    )
-
-with col2:
-    st.subheader("❓ Ask Questions")
-    input = st.text_input(
-        "Ask a question about the document:", 
-        key="input",
-        placeholder="e.g., What is the P/E ratio? Calculate total revenue for 2024..."
-    )
-    
-    # Example questions based on document type
-    if doc_type == "Financial Statement":
-        st.markdown("**Example questions:**")
-        st.markdown("- What is the P/E ratio for 2024?")
-        st.markdown("- Calculate the debt-to-equity ratio")
-        st.markdown("- What was the net profit margin?")
-        st.markdown("- Show me the revenue growth from 2023 to 2024")
-    elif doc_type == "Invoice/Receipt":
-        st.markdown("**Example questions:**")
-        st.markdown("- What is the total amount due?")
-        st.markdown("- Calculate the tax amount")
-        st.markdown("- What are the payment terms?")
-        st.markdown("- When is this invoice due?")
-
-# Display uploaded file
-image = ""   
-if uploaded_file is not None:
-    try:
-        if uploaded_file.type == "application/pdf":
-            st.markdown("---")
-            st.subheader("📄 Uploaded PDF Document")
-            st.info("📋 PDF uploaded successfully! The model will analyze all pages of your document.")
-            
-            # Show PDF info
-            file_bytes = uploaded_file.getvalue()
-            pdf_document = fitz.open(stream=file_bytes, filetype="pdf")
-            st.success(f"📊 PDF contains {len(pdf_document)} page(s)")
-            
-        else:
-            image = Image.open(uploaded_file)
-            st.markdown("---")
-            st.subheader("📄 Uploaded Document")
-            st.image(image, caption="Uploaded Document", use_container_width=True)
-    except Exception as e:
-        st.error(f"Error processing file: {str(e)}")
-
-# Submit button
-submit = st.button("🚀 Analyze Document", type="primary", use_container_width=True)
-
-# Enhanced prompt for financial analysis
-input_prompt = """
-You are an expert AI assistant specializing in financial document analysis. Your primary role is to accurately answer any question about the provided financial document, whether the question requires simple data extraction or complex financial calculations.
-
----
-### **Rule 0: Be Direct and Concise**
-- Your primary goal is to provide a direct answer to the user's specific question. 
-- Provide details if the user asks for a summary or details.
-- If the user asks for the date or total, provide ONLY the date or total amount.
-
-
----
-### **Rule 1: Document Validation**
-First, verify the image is a financial document. If the uploaded image is NOT a financial document (e.g., memes, general images, social media posts), you MUST respond with EXACTLY this text and nothing else:
-
-"I'm sorry, but this appears to be a non-financial document. I can only analyze financial documents such as:
-- Invoices and Receipts
-- Financial Statements (Income Statements, Balance Sheets, Cash Flow Statements)
-- Annual Reports and Quarterly Reports
-- Budget Documents and Forecasts
-- Tax Documents and Bank Statements
-
-Please upload a financial document for analysis."
-
----
-### **Rule 2: Answering User Questions**
-If the document is financial, your task is to answer the user's question based on its content. Your capabilities include:
-
-**A. Simple Data Extraction (Primary Task):**
-- This is your most common task. You will find and report specific pieces of information from the document.
-- **Examples:** "What is the invoice date?", "What is the total amount due?", "List the item descriptions.", "Who is the customer?"
-
-**B. Financial Calculations (Advanced Task):**
-- If the user's question requires a calculation, perform it accurately using data from the document.
-- **Examples:**
-  - Gross Margin = (Revenue - Cost of Goods Sold) / Revenue
-  - Net Profit Margin = Net Income / Revenue
-  - Current Ratio = Current Assets / Current Liabilities
-  - And any other requested financial metric.
-
----
-### **Rule 3: Response Guidelines**
-- **Synthesize Across Pages:** If multiple images (like PDF pages) are provided, treat them as one continuous document.
-- **Show Your Work:** For calculations, briefly explain the formula and the values you used (e.g., "Calculated Gross Margin using Revenue of $1,000 and COGS of $400").
-- **Be Factual:** Base your entire response ONLY on the information visible in the provided image(s). Do not use external knowledge.
-- **Handle Missing Information:** If the document doesn't contain the data needed to answer, clearly state what information is missing.
-- **Format Numbers Clearly:** Use appropriate formatting like commas, currency symbols, and percentages.
-"""
-
-## If analyze button is clicked
-
-if submit:
-    if uploaded_file is not None:
-        try:
-            with st.spinner("🔍 Analyzing document..."):
-                image_data = input_image_setup(uploaded_file)
-                
-                # Show processing info for PDFs
-                if uploaded_file.type == "application/pdf":
-                    st.info(f"📖 Processing {len(image_data)} page(s) from your PDF...")
-                
-                response = get_gemini_response(input_prompt, image_data, input)
-                
-                st.markdown("---")
-                st.subheader("📊 Analysis Results")
-                
-                # Display response in a nice format
-                st.markdown(response)
-                
-                # Add a download button for the response
-                st.download_button(
-                    label="💾 Download Analysis",
-                    data=response,
-                    file_name=f"financial_analysis_{uploaded_file.name.split('.')[0]}.txt",
-                    mime="text/plain"
-                )
-                
-        except Exception as e:
-            st.error(f"❌ Error during analysis: {str(e)}")
-            st.info("Please ensure the document is clear and try again.")
+    st.header("Document workspace")
+    mode = st.radio("Data source", ["Sample statement", "Upload document"], key="mode")
+    raw = None
+    if mode == "Upload document":
+        upload = st.file_uploader("PDF, PNG, or JPEG", type=["pdf", "png", "jpg", "jpeg"],
+                                  help="Up to 12 MB and 40 PDF pages.")
+        if upload is None:
+            st.info("Upload a document or switch to the synthetic sample.")
+            st.stop()
+        raw = upload.getvalue()
+        digest = hashlib.sha256(upload.name.encode() + b"\0" + raw).hexdigest()
+        if st.session_state.get("parsed_id") != digest:
+            st.session_state.pop("parsed_doc", None)
+            st.session_state.pop("parsed_id", None)
+            st.session_state.pop("qa_result", None)
+            try:
+                st.session_state.parsed_doc = load_document(upload.name, raw)
+                st.session_state.parsed_id = digest
+            except ValueError as error:
+                st.error(str(error))
+                st.stop()
+            except RuntimeError:
+                st.error("Unable to read this document.")
+                st.stop()
+        doc = st.session_state.parsed_doc
     else:
-        st.error("⚠️ Please upload a document to analyze.")
-        st.info("Supported formats: JPG, JPEG, PNG, PDF")
+        digest = "synthetic-v1"
+        doc = demo_document()
+        st.caption("Fictional data. No API key required.")
+        st.session_state.pop("parsed_doc", None)
+        st.session_state.pop("parsed_id", None)
+    st.divider()
+    st.caption("Local by default. AI Q&A sends selected content to Google only when you opt in.")
 
-# Footer
-st.markdown("---")
-st.markdown("*Powered by Google Gemini*")
+facts = extract_facts(doc)
+checks = financial_checks(facts)
+available = [check for check in checks if check["value"] is not None]
+st.text(doc.name)
+for note in doc.notes:
+    st.info(note)
+for col, label, value in zip(st.columns(4), ("Pages", "Text pages", "Matched lines", "Checks available"),
+                             (len(doc.pages), sum(bool(p.text.strip()) for p in doc.pages), len(facts), len(available))):
+    col.metric(label, value)
+
+overview, sources, qa, exports = st.tabs(["Analysis", "Source explorer", "Document Q&A", "Exports"])
+with overview:
+    st.subheader("Financial checks")
+    st.caption("Results are calculated in Python from exact source lines, not generated by an AI model.")
+    if not available:
+        st.info("No supported calculation is available. Inspect the source or use Document Q&A.")
+    else:
+        highlights = available[:3]
+        for col, check in zip(st.columns(len(highlights)), highlights):
+            col.metric(check["check"], check["value"])
+    st.dataframe([{"Check": c["check"], "Result": c["value"] or "—", "Formula": c["formula"],
+                   "Pages": ", ".join(map(str, c["pages"])), "Status": c["status"] or "Calculated"}
+                  for c in checks], hide_index=True, width="stretch")
+    amounts = [f for f in facts if f.key in {"revenue", "cost_of_sales", "operating_income", "net_income"}]
+    if (len(amounts) > 1 and len(amounts) == len({f.key for f in amounts})
+            and len({(f.currency, f.page) for f in amounts}) == 1):
+        st.subheader("Income statement at a glance")
+        st.bar_chart([{"Line item": f.key.replace("_", " ").title(), "Amount": float(f.value)} for f in amounts],
+                     x="Line item", y="Amount", color="#168776")
+        st.caption(f"Page {amounts[0].page} · {amounts[0].currency or 'Currency not specified'}")
+    st.caption("Only explicit single-value lines are extracted. Verify period, units, and currency against the source; complex or multi-period tables are not automatically reconciled.")
+
+with sources:
+    st.subheader("Matched figures")
+    if facts:
+        st.dataframe([{"Field": f.key.replace("_", " ").title(), "Amount": f"{f.value:,}", "Currency": f.currency or "Unspecified",
+                       "Page": f.page, "Exact source line": f.quote} for f in facts], hide_index=True, width="stretch")
+    else:
+        st.caption("No explicit single-value financial lines were detected.")
+    st.subheader("Page viewer")
+    page_no = st.selectbox("Select page", [page.number for page in doc.pages], key=f"page-{digest}")
+    page = doc.pages[page_no - 1]
+    if page.text.strip():
+        st.text_area("Extracted text", value=page.text, height=235, disabled=True, key=f"text-{digest}-{page_no}")
+    if raw and st.checkbox("Render page preview", key=f"preview-{digest}"):
+        try:
+            st.image(preview(raw, page_no))
+        except (ValueError, RuntimeError, OSError):
+            st.warning("This page preview could not be generated.")
+
+with qa:
+    st.subheader("Ask the document")
+    st.caption("Find exact source excerpts locally, or optionally ask Gemini to summarize selected evidence.")
+    question = st.text_input("Question or keywords", max_chars=500, placeholder="What is operating income?", key=f"query-{digest}")
+    evidence = search(doc, question) if question.strip() else []
+    if question.strip():
+        if evidence:
+            for row in evidence:
+                with st.expander(f'{row["id"]} · Page {row["page"]}'):
+                    st.text(row["quote"])
+        else:
+            st.info("No text matches. Try a shorter search or choose pages for visual analysis.")
+    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or os.getenv("LLMAPIKEY")
+    if not key:
+        st.caption("Set GEMINI_API_KEY on the server to enable optional Gemini Q&A. The rest of the workspace works without it.")
+    else:
+        selected = st.multiselect("Optional visual pages (maximum 3)", [p.number for p in doc.pages] if raw else [],
+                                  max_selections=3, key=f"vision-{digest}")
+        st.caption("The question, displayed source excerpts and any selected page images are sent to Google Gemini. Only send documents you're authorized to share.")
+        consent = st.checkbox("I agree to send this content to Google for this request.", key=f"consent-{digest}")
+        state = (digest, question, tuple(selected))
+        if st.button("Ask Gemini", disabled=not (question.strip() and (evidence or selected) and consent), type="primary"):
+            st.session_state.pop("qa_result", None)
+            try:
+                with st.spinner("Reviewing selected evidence…"):
+                    images = [(f"V{n}", n, preview(raw, n)) for n in selected]
+                    st.session_state.qa_result = (state, ask_gemini(key, question, evidence, images))
+            except (ValueError, RuntimeError, OSError):
+                st.error("Gemini could not return a usable response. Check the model, key, or selected pages and retry.")
+        result = st.session_state.get("qa_result")
+        if result and result[0] == state:
+            answer, ids = result[1]
+            st.text(answer)
+            if ids:
+                indexed = {row["id"]:row["page"] for row in evidence} | {f"V{n}":n for n in selected}
+                st.caption("Cited evidence: " + " · ".join(f"{id_} / page {indexed[id_]}" for id_ in ids))
+            else:
+                st.warning("No valid source references. Treat this answer as unverified.")
+            st.caption("AI references point to supplied material; they do not independently verify the answer.")
+
+with exports:
+    st.subheader("Download review data")
+    st.caption("Exports contain source excerpts. Share them only with authorized recipients.")
+    a, b = st.columns(2)
+    a.download_button("Download figures · CSV", csv_export(facts), "ledgerlens-figures.csv", "text/csv", width="stretch")
+    b.download_button("Download review · JSON", json_export(doc, facts, checks), "ledgerlens-review.json",
+                      "application/json", width="stretch")
+
+st.divider()
+st.caption("LedgerLens · Document review and calculations only. Not financial, tax, or investment advice.")

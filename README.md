@@ -1,116 +1,47 @@
-# Financial Document Analyzer
+# LedgerLens · Financial Document Analyzer
 
-My AI tool for analyzing financial documents using Gemini 1.5 Flash. I extract insights, perform calculations, and give practical financial analysis for invoices, financial statements, annual reports, and more.
+LedgerLens is a Streamlit workspace for reviewing financial documents and tracing results back to their source. It runs locally without an API key. Gemini Q&A is optional, explicitly opt-in, and separated from calculations.
 
-## Features
+## What's inside
 
-- ** Multi-Format Support**: Analyze JPG, PNG, JPEG, and PDF documents
-- ** Financial Calculations**: Automatic computation of P/E ratios, profit margins, debt-to-equity ratios, and more
-- ** Comprehensive Analysis**: Handle invoices, financial statements, annual reports, and investment documents
-- ** Financial-Focused**: Strictly analyzes financial documents only
-- ** Export Results**: Download analysis reports for further use
-- ** Responsive Design**: Modern, user-friendly interface
+| Area | Capabilities |
+| --- | --- |
+| Analysis | Supported figures, a same-page income statement chart, Decimal-based ratios and invoice reconciliation |
+| Source explorer | Exact lines with page numbers, extracted text, optional PDF or image previews |
+| Document Q&A | Local excerpt search by default; optional Gemini answers from shown excerpts and up to three selected page images |
+| Exports | CSV for matched figures and JSON for review data, with exact source lines |
+| Try it first | Two fictional statement pages included; no credentials or calls to Google required |
 
-## Live Demo
+## Quick start
 
+Requires Python 3.11+. Tested on Python 3.12.
 
+    python -m venv .venv
+    # Windows PowerShell
+    .venv\Scripts\Activate.ps1
+    # macOS/Linux (instead)
+    # source .venv/bin/activate
+    python -m pip install -r requirements.txt
+    python -m streamlit run main.py
 
-## Technology Stack
+Select **Sample statement** first. Gross margin should be **39.11%** and current ratio **1.92×**. Search **current liabilities** in Document Q&A; Page 2 should be the first source. Download both review formats from Exports.
 
-- **Frontend**: Streamlit
-- **AI Model**: Google Gemini 1.5 Flash
-- **PDF Processing**: PyMuPDF (fitz)
-- **Image Processing**: Pillow (PIL)
-- **Environment**: Python 3.8+
+For your own document, choose **Upload document**. Supported inputs: PDF, PNG, and JPEG, capped at 12 MB; PDFs are capped at 40 pages and images at 24 megapixels. Image-only pages can be previewed locally, but the app does not run OCR locally. Text extracted from complex or multi-period tables may require manual review.
 
-## Supported Document Types
+### Calculations
 
-- **Invoices & Receipts**: Payment details, totals, tax calculations
-- **Financial Statements**: Income statements, balance sheets, cash flow statements
-- **Annual Reports**: Company performance, financial metrics
-- **Investment Reports**: Portfolio analysis, returns, ratios
-- **Tax Documents**: Tax calculations, deductions, liabilities
-- **Bank Statements**: Transaction analysis, balance calculations
+LedgerLens recognizes explicit single-value lines such as **Revenue: USD 2,480,000**. It calculates gross, operating, and net margins, current ratio, debt to equity, and invoice amount due minus subtotal and tax. It skips ambiguous duplicate values, mixed currency labels, nonpositive denominators, and inputs from different pages. Same-page figures can still be from different periods or scales: verify the quoted inputs before relying on results. A nonzero invoice difference calls for review; it does not, by itself, establish an error.
 
-## Financial Calculations Available
+### Optional Gemini Q&A
 
-- **P/E Ratio**: Market Price per Share / Earnings per Share
-- **Debt-to-Equity**: Total Debt / Total Shareholders' Equity
-- **Gross Margin**: (Revenue - Cost of Goods Sold) / Revenue
-- **Net Profit Margin**: Net Income / Revenue
-- **Return on Equity (ROE)**: Net Income / Shareholders' Equity
-- **Current Ratio**: Current Assets / Current Liabilities
-- **And many more...**
+Set **GEMINI_API_KEY** in your environment or copy **.env.example** to **.env** and configure it. **GOOGLE_API_KEY** and the original README's **LLMAPIKEY** also work. Set **GEMINI_MODEL** if your account uses a different compatible model. Only after you opt in and submit does the app send the question, displayed excerpts, and any selected page images to Google. No full-document upload to Gemini is required. Source labels point to supplied evidence; always verify the answer against it. Never give an API key or sensitive data in a public issue or commit.
 
-## Quick Start
+### Privacy and deployment
 
-### Local Development
+The app does not persist documents in a database or write uploaded files to disk. A self-hosted app still receives data on the Streamlit server; use your own machine or a trusted server. Add authentication and appropriate service controls before hosting for others; this project does not implement multi-user auth. Downloads may contain sensitive source text.
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/yourusername/financial-document-analyzer.git
-   cd financial-document-analyzer
-   ```
+## Run the checks
 
-2. **Create virtual environment**
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-   ```
+    python -m unittest discover -s tests -v
 
-3. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Set up environment variables**
-   ```bash
-   # Create .env file
-   echo "LLMAPIKEY=your_api_key_here" > .env
-   ```
-
-5. **Run the application**
-   ```bash
-   streamlit run main.py
-   ```
-
-## Environment Variables
-
-- `LLMAPIKEY`: Your LLM API key (required)
-
-## Project Structure
-
-```
-financial-document-analyzer/
-├── main.py                    # Main Streamlit application
-├── requirements.txt           # Python dependencies
-├── .streamlit/               # Streamlit configuration
-│   └── config.toml          # App configuration
-├── README.md                 # Project documentation
-├── .gitignore               # Git ignore file
-└── .env                     # Environment variables (local only)
-```
-
-## Usage Examples
-
-### Example Questions for Financial Statements:
-- "What is the P/E ratio for 2024?"
-- "Calculate the debt-to-equity ratio"
-- "What was the net profit margin?"
-- "Show me the revenue growth from 2023 to 2024"
-
-### Example Questions for Invoices:
-- "What is the total amount due?"
-- "Calculate the tax amount"
-- "What are the payment terms?"
-- "When is this invoice due?"
-- "What is the invoice date?"
-- "Who is the vendor/supplier?"
-
-## Security & Privacy
-
-- **No Data Storage**: Documents are processed in memory and not stored
-- **API Key Security**: API keys are stored securely as environment variables
-- **Financial Focus**: Only analyzes financial documents, rejects other content
-- **Local Processing**: All analysis happens on Hugging Face servers
-
+The test suite covers Decimal calculations, ambiguity guardrails, PDF/image intake, evidence and downloads, model-response validation, and the key-free Streamlit entry point. Live Gemini requires a valid API key and is not part of the offline suite.
