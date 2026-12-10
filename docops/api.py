@@ -1,4 +1,5 @@
 """Authenticated upload, verification, reconciliation and exports."""
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import timezone
 from decimal import Decimal
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from kombu.exceptions import OperationalError as BrokerError
 from pydantic import ValidationError
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from docops.config import Settings
@@ -111,12 +112,35 @@ def create_app(settings=None, dispatch=None):
             raise HTTPException(404, "Document not found.")
         return obj
 
-    def duplicates(db, obj, verified=False):
+    def duplicates(db, obj):
         if not obj.reference_key:
             return []
         sql = select(Document.id).where(Document.id != obj.id, Document.kind == obj.kind,
-            Document.reference_key == obj.reference_key, Document.status.in_(["verified"] if verified else ["needs_review","verified"]))
+            Document.reference_key == obj.reference_key, Document.status.in_(["needs_review","verified"]))
         return list(db.scalars(sql.order_by(Document.created_at,Document.id).limit(20)))
+
+    def verified_duplicate_batch(db, docs):
+        keys = {(obj.kind, obj.reference_key) for obj in docs if obj.reference_key}
+        if not keys:
+            return {}
+        by_key = defaultdict(list)
+        # Keep one extra candidate so excluding the current document still
+        # leaves the first 20 matches, even if that document is in the list.
+        rank = func.row_number().over(
+            partition_by=(Document.kind, Document.reference_key),
+            order_by=(Document.created_at, Document.id),
+        ).label("rank")
+        ranked = select(Document.kind, Document.reference_key, Document.id, rank).where(
+            Document.status == "verified",
+            tuple_(Document.kind, Document.reference_key).in_(sorted(keys)),
+        ).subquery()
+        for kind, ref_key, key in db.execute(
+            select(ranked.c.kind, ranked.c.reference_key, ranked.c.id)
+            .where(ranked.c.rank <= 21).order_by(ranked.c.rank)
+        ):
+            by_key[kind, ref_key].append(key)
+        return {obj.id: [key for key in by_key[obj.kind, obj.reference_key] if key != obj.id][:20]
+                for obj in docs}
 
     def item(obj):
         return {"id":obj.id, "name":obj.filename, "kind":obj.kind, "status":obj.status, "version":obj.version,
@@ -254,11 +278,12 @@ def create_app(settings=None, dispatch=None):
             sql = select(Document).where(Document.status=="verified")
             if kind:
                 sql = sql.where(Document.kind==kind)
+            docs = list(db.scalars(sql.order_by(Document.created_at,Document.id).offset(offset).limit(201)))
+            next_offset = offset+200 if len(docs)>200 else None
+            docs = docs[:200]
+            linked = verified_duplicate_batch(db,docs)
             rows = [{**item(d),"fields":d.verified_fields,"reviewer":d.reviewer,
-                     "duplicate_candidates":duplicates(db,d,True)} for d in db.scalars(
-                         sql.order_by(Document.created_at,Document.id).offset(offset).limit(201))]
-        next_offset = offset+200 if len(rows)>200 else None
-        rows = rows[:200]
+                     "duplicate_candidates":linked.get(d.id,[])} for d in docs]
         headers = {"X-Next-Offset":str(next_offset)} if next_offset is not None else {}
         if format == "json":
             return JSONResponse({"items":rows,"next_offset":next_offset},headers=headers)
@@ -287,14 +312,21 @@ def create_app(settings=None, dispatch=None):
             raise HTTPException(422,str(e)) from e
         invoice_list, duplicates_by_index = [], []
         with sessions() as db:
+            by_id = {obj.id: obj for obj in db.scalars(select(Document).where(Document.id.in_(keys)))}
+            docs = []
             for key in keys:
-                obj = existing(db,key)
+                obj = by_id.get(key)
+                if obj is None:
+                    raise HTTPException(404,"Document not found.")
                 if obj.kind!="invoice" or obj.status!="verified":
                     raise HTTPException(409,"Only verified invoices can be reconciled.")
+                docs.append(obj)
+            duplicates_by_id = verified_duplicate_batch(db,docs)
+            for obj in docs:
                 f = obj.verified_fields
                 proofs = tuple(Evidence(x["field"],x["page"],x["quote"]) for x in (obj.extraction or {}).get("evidence",[])
                                if x["method"] != "multimodal_visual_only")
-                linked = duplicates(db,obj,True)
+                linked = duplicates_by_id.get(obj.id,[])
                 duplicates_by_index.append(linked)
                 hints = []
                 if not f.get("po_number"):

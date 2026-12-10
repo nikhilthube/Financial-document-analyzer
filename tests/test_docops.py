@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import csv
 from io import BytesIO, StringIO
 import json
@@ -7,11 +8,13 @@ import unittest
 
 from fastapi.testclient import TestClient
 from kombu.exceptions import OperationalError
+from sqlalchemy import event
 from PIL import Image
 import pymupdf
 
 from docops.api import create_app
 from docops.config import Settings
+from docops.database import Document
 from docops.domain import normalize_field, validate_fields
 from docops.extract import extract
 from docops.jobs import process
@@ -190,6 +193,68 @@ class APITests(unittest.TestCase):
             self.assertEqual(self.verify(key).status_code,200)
         self.assertEqual(self.detail(a)["duplicate_candidates"],[b])
         self.assertFalse(self.compare(a).json()["items"][0]["matched"])
+
+    def seed_batch(self, count):
+        # Equal timestamps exercise the established ID tie-breaker.
+        def make(i, *, kind="invoice", status="verified", ref_key="invoice-group"):
+            return Document(
+                id=f"00000000-0000-0000-0000-{i:012d}", sha256=f"{i:064x}",
+                filename=f"sample-{i}.pdf", mime="application/pdf", kind=kind,
+                status=status, payload=b"synthetic fixture", reference_key=ref_key,
+                created_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
+                verified_fields={"invoice_number":"INV-101","po_number":"PO-100",
+                                 "vendor":"Northstar Components","currency":"INR","total":"15000.00"},
+            )
+        docs = [make(i, ref_key="invoice-group" if i < 25 else f"unique-{i}") for i in range(1,count+1)]
+        with self.app.state.sessions.begin() as db:
+            db.add_all([*docs, make(0, status="needs_review"), make(count+1, kind="contract"),
+                        make(count+2, ref_key=None)])
+        return [obj.id for obj in docs]
+
+    def count_document_reads(self):
+        stmts = []
+        engine = self.app.state.sessions.kw["bind"]
+        def observe(_conn, _cursor, statement, _params, _context, _many):
+            normalized = statement.lstrip().lower()
+            if normalized.startswith("select") and "docops_document" in normalized:
+                stmts.append(statement)
+        event.listen(engine, "before_cursor_execute", observe)
+        self.addCleanup(event.remove, engine, "before_cursor_execute", observe)
+        return stmts
+
+    def test_export_batches_duplicate_queries_and_preserves_pagination(self):
+        ids = self.seed_batch(202)
+        reads = self.count_document_reads()
+        response = self.client.get("/v1/exports?kind=invoice", headers=REV)
+        self.assertEqual(response.status_code, 200, response.text)
+        first = response.json()
+        self.assertEqual(len(reads),2)
+        self.assertEqual([row["id"] for row in first["items"]],ids[:200])
+        self.assertEqual(first["items"][0]["duplicate_candidates"],ids[1:21])
+        self.assertEqual(first["items"][23]["duplicate_candidates"],ids[:20])
+        self.assertEqual(first["items"][24]["duplicate_candidates"],[])
+        self.assertEqual(first["next_offset"],200)
+        self.assertEqual(response.headers["X-Next-Offset"],"200")
+        second = self.client.get("/v1/exports?kind=invoice&offset=200", headers=REV).json()
+        self.assertEqual([row["id"] for row in second["items"][:2]],ids[200:])
+        self.assertEqual(second["items"][-1]["duplicate_candidates"],[])
+        self.assertIsNone(second["next_offset"])
+
+    def test_reconcile_loads_batch_in_two_queries_and_preserves_input_order(self):
+        ids = self.seed_batch(24)
+        reads = self.count_document_reads()
+        input_ids = list(reversed(ids))
+        response = self.client.post("/v1/reconcile", headers=REV,
+                                    data={"document_ids":json.dumps(input_ids)},
+                                    files={"file":("po.csv",ORDERS,"text/csv")})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(len(reads),2)
+        rows = response.json()["items"]
+        self.assertEqual([row["id"] for row in rows],input_ids)
+        self.assertEqual(rows[0]["duplicate_candidates"],ids[:20])
+        self.assertNotIn(rows[-1]["id"],rows[-1]["duplicate_candidates"])
+        self.assertTrue(all(not row["matched"] for row in rows))
+        self.assertEqual(self.compare("00000000-0000-0000-0000-999999999999").status_code,404)
 
     def test_contract_verified_and_not_reconcilable(self):
         key=self.ingest(CONTRACT,kind="contract").json()["id"]
